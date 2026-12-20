@@ -1,0 +1,82 @@
+"use server";
+import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
+import { createSession, isAdmin, rateLimited, recordAttempt, verifyPassword, verifyTotp } from "@/lib/auth";
+import { emergencyPause, getSettings, resume, setSetting } from "@/lib/controls";
+import { q, one } from "@/lib/db";
+import { audit } from "@/lib/audit";
+import { executeRefund, fulfilOrder, trackShipments, followUps } from "@/lib/engine/orders";
+import { syncInventory } from "@/lib/engine/inventory";
+import { flushOutbox } from "@/lib/outbox";
+
+async function requireOwner() { if (!(await isAdmin())) throw new Error("Unauthorized"); }
+
+export async function adminLogin(_: unknown, f: FormData): Promise<{ error?: string }> {
+  const hash = process.env.ADMIN_PASSWORD_HASH, secret = process.env.ADMIN_TOTP_SECRET;
+  if (!hash || !secret) return { error: "Owner login is not configured. Run `npm run admin:mfa` and set the two environment variables." };
+  if (await rateLimited("admin")) return { error: "Too many attempts. Locked for 15 minutes." };
+  const ok = verifyPassword(String(f.get("password") ?? ""), hash) && verifyTotp(secret, String(f.get("code") ?? ""));
+  await recordAttempt("admin", ok);
+  await audit("owner", ok ? "admin.login" : "admin.login_failed");
+  if (!ok) return { error: "Password or code is incorrect." };
+  await createSession({ admin: true });
+  redirect("/admin");
+}
+
+export async function togglePause(f: FormData) {
+  await requireOwner();
+  if (f.get("on") === "1") await emergencyPause("owner", String(f.get("reason") || "Owner pressed emergency pause"));
+  else await resume("owner");
+  revalidatePath("/admin");
+}
+
+export async function decideApproval(f: FormData) {
+  await requireOwner();
+  const id = String(f.get("id"));
+  const decision = f.get("decision") === "approve" ? "approved" : "rejected";
+  const a = await one<{ kind: string; subject_id: string; status: string }>("UPDATE approvals SET status=$2, decided_by='owner', decided_at=now() WHERE id=$1 AND status='pending' RETURNING kind, subject_id, status", [id, decision]);
+  if (!a) return;
+  await audit("owner", `approval.${decision}`, { type: "approval", id }, { kind: a.kind });
+  if (a.kind === "refund") {
+    if (decision === "approved") { await q("UPDATE refunds SET status='pending' WHERE id=$1", [a.subject_id]); await executeRefund(a.subject_id); }
+    else await q("UPDATE refunds SET status='failed' WHERE id=$1", [a.subject_id]);
+  }
+  revalidatePath("/admin");
+}
+
+export async function saveLimits(f: FormData) {
+  await requireOwner();
+  const s = await getSettings();
+  const c = (k: string) => Math.round(Number(f.get(k)) * 100);
+  await setSetting("limits", { ...s.limits, supplierDailyCents: c("supplierDaily"), supplierPerOrderCents: c("supplierPerOrder"), adDailyCents: c("adDaily"), adMonthlyCents: c("adMonthly"), autoRefundMaxCents: c("autoRefundMax") }, "owner");
+  await setSetting("pricing", { ...s.pricing, minMarginPct: Number(f.get("minMargin")) / 100, targetMarginPct: Number(f.get("targetMargin")) / 100, maxPriceChangePct: Number(f.get("maxChange")) / 100 }, "owner");
+  revalidatePath("/admin");
+}
+
+export async function ackAlert(f: FormData) {
+  await requireOwner();
+  await q("UPDATE alerts SET acknowledged=true WHERE id=$1", [String(f.get("id"))]);
+  revalidatePath("/admin");
+}
+
+/** TEST MODE: run the background jobs now instead of waiting for the worker. */
+export async function runJobsNow() {
+  await requireOwner();
+  const s = await getSettings();
+  if (s.mode.supplierOrders === "live") throw new Error("Manual job runs are only available in test mode");
+  for (const o of await q<{ id: string }>("SELECT id FROM orders WHERE status='paid'")) await fulfilOrder(o.id);
+  await trackShipments(); await followUps(); await syncInventory(); await flushOutbox();
+  await audit("owner", "jobs.run_manually");
+  revalidatePath("/admin");
+}
+
+/** TEST MODE: change how a simulated supplier behaves to rehearse failures. */
+export async function setSimBehaviour(f: FormData) {
+  await requireOwner();
+  const [supplier, sku] = String(f.get("key")).split("|");
+  const behaviour = String(f.get("behaviour"));
+  const stock = f.get("stock") === "" ? null : Number(f.get("stock"));
+  await q("UPDATE sim_supplier_catalog SET behaviour=$3, stock=COALESCE($4, stock) WHERE supplier_code=$1 AND sku=$2", [supplier, sku, behaviour, stock]);
+  await audit("owner", "sim.behaviour_changed", { type: "sim_sku", id: `${supplier}|${sku}` }, { behaviour, stock });
+  revalidatePath("/admin");
+}

@@ -1,26 +1,25 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+@theme {
+  --color-pine: #1F3D33;
+  --color-pine-light: #2E5A4B;
+  --color-birch: #F6F3EC;
+  --color-maple: #B5452B;
+  --color-slate: #2B2F33;
+  --color-lake: #3D6E8A;
+  --color-stone: #E4DFD4;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
-}
+body { background: var(--color-birch); color: var(--color-slate); }
+a { text-underline-offset: 3px; }
+.btn { @apply inline-flex items-center justify-center rounded-md bg-pine px-5 py-2.5 font-medium text-birch transition hover:bg-pine-light disabled:opacity-50; }
+.btn-accent { @apply inline-flex items-center justify-center rounded-md bg-maple px-5 py-2.5 font-medium text-white transition hover:brightness-110; }
+.btn-ghost { @apply inline-flex items-center justify-center rounded-md border border-pine/30 px-4 py-2 text-pine hover:bg-pine/5; }
+.input { @apply w-full rounded-md border border-stone bg-white px-3 py-2 outline-none focus:border-pine focus:ring-2 focus:ring-pine/20; }
+.label { @apply mb-1 block text-sm font-medium; }
+.card { @apply rounded-xl border border-stone bg-white; }
+.prose-nv h2 { @apply mt-8 mb-2 font-serif text-xl text-pine; }
+.prose-nv p, .prose-nv li { @apply mb-3 leading-relaxed; }
+.prose-nv ul { @apply list-disc pl-6; }
