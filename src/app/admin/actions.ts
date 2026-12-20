@@ -26,6 +26,16 @@ export async function saveResearchSettings(f: FormData) {
   revalidatePath("/admin/research");
 }
 
+/** Switch research between the simulated market and real supplier data. Turning it on always turns auto-listing off. */
+export async function setLiveResearch(f: FormData) {
+  await requireOwner();
+  const s = await getSettings();
+  const on = f.get("on") === "1";
+  if (on && !process.env.CJ_API_KEY) return; // button is disabled in this case; guard against direct posts
+  await setSetting("research", { ...s.research, liveData: on, autoListEnabled: on ? false : s.research.autoListEnabled }, "owner");
+  revalidatePath("/admin/research");
+}
+
 export async function setCategoryRules(f: FormData) {
   await requireOwner();
   const slug = String(f.get("slug"));

@@ -6,7 +6,7 @@ import { getSettings } from "@/lib/controls";
 import { fmt } from "@/lib/money";
 import { llmAvailable } from "@/lib/llm";
 import { cjCatalog, googleTrends } from "@/lib/research/sources";
-import { decideApproval, runResearchNow, saveResearchSettings, setCategoryRules, setSupplierApproval } from "../actions";
+import { decideApproval, runResearchNow, setLiveResearch, saveResearchSettings, setCategoryRules, setSupplierApproval } from "../actions";
 
 export const metadata = { title: "Product research", robots: { index: false } };
 const badge: Record<string, string> = { listed: "bg-pine text-birch", awaiting_approval: "bg-maple text-white", rejected: "bg-stone", approved: "bg-pine/70 text-birch", dismissed: "bg-stone" };
@@ -40,6 +40,20 @@ export default async function Research({ searchParams }: { searchParams: Promise
         <form action={runResearchNow}><button className="btn">Run research now</button></form>
       </div>
 
+      <section className={`card flex flex-wrap items-center justify-between gap-4 p-5 ${s.research.liveData ? "border-pine/50" : ""}`}>
+        <div>
+          <h2 className="font-medium">Live research: <span className={s.research.liveData ? "text-pine" : "text-slate/60"}>{s.research.liveData ? "ON" : "OFF"}</span></h2>
+          <p className="mt-1 text-sm text-slate/70">{s.research.liveData
+            ? "Researching real CJdropshipping products. Nothing is listed or bought automatically while auto-listing is off: every product waits for your approval."
+            : "Researching the simulated market (sample data). Turn on to research real CJdropshipping products. Auto-listing will be switched off so you approve every product."}</p>
+          {!s.research.liveData && !cjCatalog.available() && <p className="mt-1 text-xs text-maple">Add CJ_API_KEY in Render (northvale-web and northvale-worker → Environment) to enable this.</p>}
+        </div>
+        <form action={setLiveResearch}>
+          <input type="hidden" name="on" value={s.research.liveData ? "0" : "1"} />
+          <button className={s.research.liveData ? "btn-ghost" : "btn"} disabled={!s.research.liveData && !cjCatalog.available()}>{s.research.liveData ? "Turn live research off" : "Turn live research on"}</button>
+        </form>
+      </section>
+
       <section className="grid gap-6 lg:grid-cols-3">
         <div className="card p-5">
           <h2 className="font-medium">Data sources</h2>
@@ -49,7 +63,7 @@ export default async function Research({ searchParams }: { searchParams: Promise
         </div>
         <div className="card p-5">
           <h2 className="font-medium">Auto-listing rules</h2>
-          <form action={saveResearchSettings} className="mt-2 grid grid-cols-2 gap-2 text-sm">
+          <form key={JSON.stringify(s.research)} action={saveResearchSettings} className="mt-2 grid grid-cols-2 gap-2 text-sm">
             <label className="col-span-2 flex gap-2"><input type="checkbox" name="autoList" defaultChecked={s.research.autoListEnabled} /> Allow automatic listing</label>
             <label className="col-span-2 flex gap-2"><input type="checkbox" name="requireLlm" defaultChecked={s.research.requireLlmReview} /> Require AI risk review (live data)</label>
             <label><span className="label">Auto-list score ≥</span><input name="minScore" type="number" min={0} max={100} defaultValue={s.research.minScore} className="input" /></label>

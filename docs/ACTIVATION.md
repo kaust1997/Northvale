@@ -36,9 +36,7 @@ public product-trend API; trending items there usually show up in CJ's listing c
 
 1. Add `CJ_API_KEY` and `ANTHROPIC_API_KEY` to both services in Render.
 2. Dashboard → Product research → check both show **Connected**.
-3. Set research to live data: for now run in a Render shell:
-   `psql $DATABASE_URL -c "INSERT INTO settings (key,value) VALUES ('research','{\"liveData\":true,\"autoListEnabled\":false}') ON CONFLICT (key) DO UPDATE SET value = settings.value || EXCLUDED.value"`
-   (a dashboard switch arrives with phase 10). Auto-listing stays **off** so every product waits for you.
+3. On the Product research page, click **Turn live research on**. This switches auto-listing off, so every product waits for your approval.
 4. Click **Run research now**. Review candidates. Approve the CJ supplier only once you are happy with what it finds.
 5. Order one or two samples from CJ yourself to check quality before listing for real.
 
