@@ -8,6 +8,40 @@ import { audit } from "@/lib/audit";
 import { executeRefund, fulfilOrder, trackShipments, followUps } from "@/lib/engine/orders";
 import { syncInventory } from "@/lib/engine/inventory";
 import { flushOutbox } from "@/lib/outbox";
+import { listCandidate, runResearch, reviewCatalogue } from "@/lib/research/agent";
+
+export async function runResearchNow() {
+  await requireOwner();
+  await runResearch();
+  await reviewCatalogue();
+  revalidatePath("/admin/research");
+}
+
+export async function saveResearchSettings(f: FormData) {
+  await requireOwner();
+  const s = await getSettings();
+  await setSetting("research", { ...s.research, autoListEnabled: f.get("autoList") === "on", minScore: Number(f.get("minScore")), recommendScore: Number(f.get("recommendScore")),
+    maxAutoListPerDay: Number(f.get("maxPerDay")), requireLlmReview: f.get("requireLlm") === "on" }, "owner");
+  revalidatePath("/admin/research");
+}
+
+export async function setCategoryRules(f: FormData) {
+  await requireOwner();
+  const slug = String(f.get("slug"));
+  const keywords = String(f.get("keywords") ?? "").split(",").map((k) => k.trim().toLowerCase()).filter(Boolean).slice(0, 20);
+  await q("UPDATE categories SET approved_for_auto_listing=$2, research_keywords=$3 WHERE slug=$1", [slug, f.get("auto") === "on", keywords]);
+  await audit("owner", "category.rules_updated", { type: "category", id: slug }, { keywords, auto: f.get("auto") === "on" });
+  revalidatePath("/admin/research");
+}
+
+export async function setSupplierApproval(f: FormData) {
+  await requireOwner();
+  const code = String(f.get("code"));
+  const approved = f.get("approved") === "1";
+  await q("UPDATE suppliers SET approved=$2 WHERE code=$1", [code, approved]);
+  await audit("owner", approved ? "supplier.approved" : "supplier.unapproved", { type: "supplier", id: code });
+  revalidatePath("/admin/research");
+}
 
 async function requireOwner() { if (!(await isAdmin())) throw new Error("Unauthorized"); }
 
@@ -37,6 +71,14 @@ export async function decideApproval(f: FormData) {
   const a = await one<{ kind: string; subject_id: string; status: string }>("UPDATE approvals SET status=$2, decided_by='owner', decided_at=now() WHERE id=$1 AND status='pending' RETURNING kind, subject_id, status", [id, decision]);
   if (!a) return;
   await audit("owner", `approval.${decision}`, { type: "approval", id }, { kind: a.kind });
+  if (a.kind === "new_product") {
+    if (decision === "approved") await listCandidate(a.subject_id, "owner");
+    else await q("UPDATE product_candidates SET status='dismissed', updated_at=now() WHERE id=$1", [a.subject_id]);
+  }
+  if (a.kind === "discontinue" && decision === "approved") {
+    await q("UPDATE products SET status='discontinued', updated_at=now() WHERE id=$1", [Number(a.subject_id)]);
+    await audit("owner", "product.discontinued", { type: "product", id: a.subject_id });
+  }
   if (a.kind === "refund") {
     if (decision === "approved") { await q("UPDATE refunds SET status='pending' WHERE id=$1", [a.subject_id]); await executeRefund(a.subject_id); }
     else await q("UPDATE refunds SET status='failed' WHERE id=$1", [a.subject_id]);

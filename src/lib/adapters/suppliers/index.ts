@@ -1,4 +1,5 @@
 import { simulatedSupplier } from "./simulated";
+import { cjAdapter } from "./cj";
 import { SupplierAdapter } from "./types";
 
 /**
@@ -7,6 +8,7 @@ import { SupplierAdapter } from "./types";
  */
 export function supplierAdapter(adapterKey: string): SupplierAdapter {
   if (adapterKey.startsWith("sim:")) return simulatedSupplier(adapterKey.slice(4));
+  if (adapterKey === "cj") return cjAdapter;
   throw new Error(`Supplier adapter "${adapterKey}" is not implemented yet`);
 }
 export * from "./types";

@@ -1,6 +1,8 @@
 # Northvale — automated Canadian e-commerce platform
 
-**Status: Phase 1 complete, running in TEST MODE.** No real payments, supplier purchases, emails or ad spend happen.
+**Status: Phases 1–2 complete, running in TEST MODE.** See [docs/ACTIVATION.md](docs/ACTIVATION.md) to deploy and activate.
+
+ No real payments, supplier purchases, emails or ad spend happen.
 Everything that touches money goes through simulators until the owner verifies accounts and switches modes.
 
 ## What works today (real, tested)
@@ -20,10 +22,11 @@ Everything that touches money goes through simulators until the owner verifies a
 
 ## Demonstration only / not built yet
 - Payments: **simulated**. Stripe/PayPal live adapters are Phase 3.
-- Suppliers: **simulated** ("Maple Wholesale", "Harbour Fulfilment"). Real CJdropshipping / Printful / Printify adapters are Phase 2.
+- Suppliers: **simulated** by default. A real CJdropshipping adapter exists (catalogue, stock, shipping quotes, orders, tracking) but is untested against the live API until a key is added; endpoints marked VERIFY in `src/lib/adapters/suppliers/cj.ts` must be checked on first connection. Printful/Printify not built.
 - Products and images are **samples** (marked as such on the site).
 - Email/push delivery: recorded as "simulated" until an email provider key is set (Phase 6).
-- AI agents (research, merchandising, support chat, marketing, manager): Phases 2, 6, 7, 9.
+- Product research agent + merchandising (Phase 2): **working** on simulated market data; deterministic compliance screen and scoring, optional Claude risk review and copywriting (needs `ANTHROPIC_API_KEY`), auto-listing within owner rules, discontinue recommendations. Google Trends adapter waits for alpha access.
+- AI support chat, marketing, business manager: Phases 6, 7, 9.
 - Policies are drafts for legal review.
 
 ## Run locally
@@ -35,7 +38,7 @@ npm run admin:mfa -- 'a-long-owner-password'   # paste output into .env.local, a
 npm run db:migrate && npm run db:seed
 npm run dev                     # storefront at http://localhost:3000, owner dashboard at /admin
 npm run worker                  # in a second terminal: background automation
-npm test                        # 20 scenario tests (uses database northvale_test)
+npm test                        # 28 scenario tests (uses database northvale_test)
 ```
 Tests need a database named `northvale_test` (or set `TEST_DATABASE_URL`). They wipe it each run.
 

@@ -344,3 +344,77 @@ CREATE TABLE IF NOT EXISTS sim_supplier_orders (
   behaviour       text NOT NULL,
   created_at      timestamptz NOT NULL DEFAULT now()
 );
+
+-- ---------- Phase 2: product research ----------
+ALTER TABLE categories ADD COLUMN IF NOT EXISTS research_keywords text[] NOT NULL DEFAULT '{}';
+ALTER TABLE products ADD COLUMN IF NOT EXISTS source_candidate_id uuid;
+
+CREATE TABLE IF NOT EXISTS research_runs (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  started_at  timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  sources     text[] NOT NULL DEFAULT '{}',
+  found       int NOT NULL DEFAULT 0,
+  recommended int NOT NULL DEFAULT 0,
+  auto_listed int NOT NULL DEFAULT 0,
+  rejected    int NOT NULL DEFAULT 0,
+  notes       jsonb NOT NULL DEFAULT '[]'
+);
+
+-- Every product the research agent looks at, with the evidence and the score behind its recommendation.
+CREATE TABLE IF NOT EXISTS product_candidates (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  supplier_code    text NOT NULL,
+  supplier_product_id text NOT NULL,
+  supplier_variant_id text,
+  title            text NOT NULL,
+  category_slug    text,
+  keyword          text,
+  cost_cents       int NOT NULL,
+  shipping_cents   int NOT NULL,
+  ship_days_min    int,
+  ship_days_max    int,
+  stock_qty        int NOT NULL DEFAULT 0,
+  images           jsonb NOT NULL DEFAULT '[]',
+  facts            jsonb NOT NULL DEFAULT '{}',   -- verified supplier data only: specs, materials, dimensions
+  signals          jsonb NOT NULL DEFAULT '{}',   -- demand, competition, competitor price, reviews...
+  scores           jsonb NOT NULL DEFAULT '{}',
+  total_score      int NOT NULL DEFAULT 0,
+  risk_flags       text[] NOT NULL DEFAULT '{}',
+  suggested_price_cents int,
+  status           text NOT NULL DEFAULT 'new' CHECK (status IN ('new','rejected','recommended','awaiting_approval','approved','listed','dismissed')),
+  decision_reason  text,
+  llm_review       jsonb,
+  run_id           uuid REFERENCES research_runs(id),
+  first_seen_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (supplier_code, supplier_product_id)
+);
+CREATE INDEX IF NOT EXISTS product_candidates_status ON product_candidates (status, total_score DESC);
+
+-- Cache for external API calls (rate-limited sources such as CJ at 1 request/second).
+CREATE TABLE IF NOT EXISTS api_cache (
+  key        text PRIMARY KEY,
+  value      jsonb NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+
+-- TEST MODE ONLY: a simulated supplier catalogue to research from.
+CREATE TABLE IF NOT EXISTS sim_market (
+  product_id   text PRIMARY KEY,
+  supplier_code text NOT NULL,
+  title        text NOT NULL,
+  keyword      text NOT NULL,
+  category_slug text NOT NULL,
+  cost_cents   int NOT NULL,
+  shipping_cents int NOT NULL,
+  ship_days_min int NOT NULL,
+  ship_days_max int NOT NULL,
+  stock        int NOT NULL,
+  listed_count int NOT NULL,       -- how many other stores list it (competition / proven demand)
+  rating       numeric(2,1),
+  review_count int NOT NULL DEFAULT 0,
+  competitor_price_cents int,
+  trend        jsonb NOT NULL,     -- 12 monthly interest points 0..100
+  facts        jsonb NOT NULL DEFAULT '{}'
+);

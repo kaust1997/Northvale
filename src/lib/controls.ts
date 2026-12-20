@@ -19,6 +19,14 @@ export interface Settings {
   pricing: PricingPolicy;
   tax_registrations: TaxRegistrations;
   shipping: { flatCents: number; freeOverCents: number };
+  research: {
+    liveData: boolean;          // false: research the simulated market; true: real supplier/trend APIs
+    autoListEnabled: boolean;   // list without asking when every rule passes
+    minScore: number;           // auto-list threshold
+    recommendScore: number;     // below this a candidate is rejected
+    maxAutoListPerDay: number;
+    requireLlmReview: boolean;  // with live data, an AI risk review must pass before auto-listing
+  };
 }
 
 export const defaultSettings: Settings = {
@@ -28,6 +36,7 @@ export const defaultSettings: Settings = {
   pricing: defaultPolicy,
   tax_registrations: { gstHst: true, provincial: [] },
   shipping: { flatCents: 899, freeOverCents: 7500 },
+  research: { liveData: false, autoListEnabled: true, minScore: 70, recommendScore: 55, maxAutoListPerDay: 3, requireLlmReview: true },
 };
 
 export async function getSettings(c?: Db): Promise<Settings> {

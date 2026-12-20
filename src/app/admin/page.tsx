@@ -48,7 +48,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
         <div>
           <h1 className="font-serif text-3xl text-pine">Owner dashboard</h1>
           <p className="text-sm text-slate/70">Payments: <b>{s.mode.payments}</b> · Supplier orders: <b>{s.mode.supplierOrders}</b> · Advertising: <b>{s.mode.advertising}</b> · Last {days} days ·{" "}
-            {[1, 7, 30, 365].map((d) => <a key={d} href={`?range=${d}`} className="ml-1 text-lake underline">{d}d</a>)}</p>
+            {[1, 7, 30, 365].map((d) => <a key={d} href={`?range=${d}`} className="ml-1 text-lake underline">{d}d</a>)} · <a href="/admin/research" className="font-medium text-lake underline">Product research</a></p>
         </div>
         <form action={togglePause} className="flex items-center gap-2">
           <input type="hidden" name="on" value={paused ? "0" : "1"} />

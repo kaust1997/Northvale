@@ -56,6 +56,37 @@ const products: [string, string, string, string, Record<string, string>, number,
         [v!.id, harbour, `H-${slug}`, cost + 80, ship + 50, stockB]);
     }
   }
+  // ---- Phase 2: research keywords, the real CJ supplier (unapproved until the owner approves it), simulated market ----
+  const kw: Record<string, string[]> = { kitchen: ["silicone utensils", "knife sharpener", "spice rack"], organization: ["closet organizer", "cable organizer", "shoe rack"], "winter-comfort": ["boot dryer", "thermal curtains", "ice scraper"] };
+  for (const [slug, words] of Object.entries(kw)) await q("UPDATE categories SET research_keywords=$2 WHERE slug=$1 AND cardinality(research_keywords)=0", [slug, words]);
+  await q("INSERT INTO suppliers (code, name, adapter, approved, country, rating) VALUES ('cj','CJdropshipping','cj',false,'CN',4.0) ON CONFLICT (code) DO NOTHING");
+  const up = (base: number, n = 12) => Array.from({ length: n }, (_, i) => Math.round(base + i * 3 + (i % 3)));
+  const flat = (base: number, n = 12) => Array.from({ length: n }, (_, i) => base + (i % 2 ? 2 : -2));
+  const down = (base: number, n = 12) => Array.from({ length: n }, (_, i) => Math.max(5, base - i * 5));
+  const winter = (n = 12) => Array.from({ length: n }, (_, i) => [90, 80, 50, 20, 8, 5, 5, 8, 25, 55, 85, 100][i]);
+  // [id, supplier, title, keyword, category, cost, ship, dmin, dmax, stock, listed, rating, reviews, competitor, trend, facts]
+  const market: [string, string, string, string, string, number, number, number, number, number, number, number | null, number, number | null, number[], Record<string, string>][] = [
+    ["SM-001", "maple", "Silicone Cooking Utensil Set, 6 Pieces", "silicone utensils", "kitchen", 780, 450, 2, 5, 300, 420, 4.6, 380, 2999, up(55), { Pieces: "6", Material: "Food-grade silicone heads, wooden handles", "Heat resistance": "230 °C" }],
+    ["SM-002", "harbour", "Silicone Utensil Set 12pcs with Holder", "silicone utensils", "kitchen", 1050, 900, 4, 8, 150, 6200, 4.3, 2100, 2499, flat(60), { Pieces: "12", Material: "Silicone, nylon core" }],
+    ["SM-003", "maple", "Two-Stage Manual Knife Sharpener", "knife sharpener", "kitchen", 520, 380, 2, 5, 220, 310, 4.5, 260, 1999, up(40), { Stages: "2 (coarse, fine)", Material: "ABS body, tungsten carbide and ceramic rods" }],
+    ["SM-004", "harbour", "Electric Knife Sharpener USB Rechargeable", "knife sharpener", "kitchen", 1400, 900, 5, 10, 80, 900, 4.1, 300, 3999, flat(30), { Power: "USB rechargeable lithium battery" }],
+    ["SM-005", "maple", "Magnetic Spice Rack for Fridge, 3 Shelves", "spice rack", "kitchen", 1150, 1100, 3, 6, 120, 180, 4.4, 95, 3499, up(35), { Shelves: "3", Material: "Powder-coated steel", "Max load per shelf": "3 kg" }],
+    ["SM-006", "maple", "Hanging Closet Organizer, 6 Shelves", "closet organizer", "organization", 890, 700, 2, 6, 260, 640, 4.5, 820, 2999, up(50), { Shelves: "6", Material: "Non-woven fabric, cardboard inserts", Dimensions: "30 × 30 × 120 cm" }],
+    ["SM-007", "harbour", "Closet Organizer Bins Disney Frozen Edition", "closet organizer", "organization", 700, 600, 4, 8, 400, 350, 4.6, 200, 2499, up(45), { Material: "Fabric" }],
+    ["SM-008", "maple", "Cable Management Box, Large", "cable organizer", "organization", 640, 600, 2, 5, 340, 280, 4.4, 410, 2499, up(42), { Material: "ABS plastic", Dimensions: "40 × 15.5 × 13.5 cm" }],
+    ["SM-009", "harbour", "Reusable Cable Ties 100 Pack", "cable organizer", "organization", 210, 350, 6, 14, 900, 9800, 4.2, 5000, 899, flat(40), { Quantity: "100", Material: "Nylon hook and loop" }],
+    ["SM-010", "maple", "Stackable Shoe Rack, 4 Tiers", "shoe rack", "organization", 1350, 1400, 3, 7, 90, 510, 4.3, 330, 3999, flat(48), { Tiers: "4", Material: "Steel tubes, plastic connectors", "Pairs held": "12" }],
+    ["SM-011", "maple", "Boot and Glove Dryer, 4 Pairs", "boot dryer", "winter-comfort", 2400, 1500, 3, 6, 70, 140, 4.5, 160, 6999, winter(), { Capacity: "4 pairs", Power: "Plug-in, 120 V" }],
+    ["SM-012", "maple", "Thermal Blackout Curtains, 2 Panels", "thermal curtains", "winter-comfort", 1650, 1100, 3, 6, 180, 760, 4.6, 940, 4999, winter(), { Panels: "2", Size: "132 × 213 cm each", Material: "Triple-weave polyester" }],
+    ["SM-013", "harbour", "Snow Brush and Ice Scraper, Extendable", "ice scraper", "winter-comfort", 820, 700, 3, 7, 300, 430, 4.4, 520, 2799, winter(), { Length: "68–100 cm extendable", Material: "Aluminium pole, foam grip" }],
+    ["SM-014", "harbour", "Ice Scraper Mitt", "ice scraper", "winter-comfort", 310, 450, 15, 25, 500, 2200, 3.7, 140, 999, down(70), { Material: "Polyester lining, ABS scraper" }],
+    ["SM-015", "maple", "Miracle Detox Spice Rack Tea Set", "spice rack", "kitchen", 600, 500, 3, 6, 100, 50, 4.0, 10, 2499, up(30), { Contents: "Tea" }],
+    ["SM-016", "harbour", "Premium Knife Sharpener Stone 1000/6000", "knife sharpener", "kitchen", 2600, 1400, 4, 9, 60, 1200, 4.7, 900, 3499, flat(35), { Grit: "1000 / 6000", Material: "Corundum whetstone, bamboo base" }],
+  ];
+  for (const m of market) {
+    await q(`INSERT INTO sim_market (product_id, supplier_code, title, keyword, category_slug, cost_cents, shipping_cents, ship_days_min, ship_days_max, stock, listed_count, rating, review_count, competitor_price_cents, trend, facts)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT (product_id) DO NOTHING`, [...m.slice(0, 14), JSON.stringify(m[14]), JSON.stringify(m[15])]);
+  }
   console.log("seeded sample data");
   await pool().end();
 })();
