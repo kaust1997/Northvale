@@ -3,6 +3,7 @@ import { isAdmin } from "@/lib/auth";
 import { q, one } from "@/lib/db";
 import { getSettings } from "@/lib/controls";
 import { fmt } from "@/lib/money";
+import { PendingButton } from "@/components/Forms";
 import { ackAlert, decideApproval, runJobsNow, saveLimits, setSimBehaviour, togglePause } from "./actions";
 
 export const metadata = { title: "Owner dashboard", robots: { index: false } };
@@ -11,9 +12,10 @@ const Stat = ({ label, value, note }: { label: string; value: string | number; n
   <div className="card p-4"><p className="text-xs uppercase tracking-wide text-slate/60">{label}</p><p className="mt-1 text-2xl text-pine">{value}</p>{note && <p className="mt-1 text-xs text-slate/60">{note}</p>}</div>
 );
 
-export default async function Admin({ searchParams }: { searchParams: Promise<{ range?: string }> }) {
+export default async function Admin({ searchParams }: { searchParams: Promise<{ range?: string; msg?: string }> }) {
   if (!(await isAdmin())) redirect("/admin/login");
-  const days = Number((await searchParams).range ?? 30);
+  const sp = await searchParams;
+  const days = Number(sp.range ?? 30);
   const s = await getSettings();
   const since = `now() - interval '${Math.min(Math.max(days, 1), 3650)} days'`;
   const [fin, counts, products, alerts, approvals, log, outbox, tickets, best, sim] = await Promise.all([
@@ -44,6 +46,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
   const paused = s.pause.all || s.pause.orders;
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 py-8">
+      {sp.msg && <p role="status" className="card border-pine p-4 text-sm text-pine">{sp.msg}</p>}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-serif text-3xl text-pine">Owner dashboard</h1>
@@ -80,7 +83,7 @@ export default async function Admin({ searchParams }: { searchParams: Promise<{ 
             <form key={a.id} action={decideApproval} className="mt-3 flex items-center justify-between gap-2 border-t border-stone pt-3 text-sm">
               <input type="hidden" name="id" value={a.id} />
               <span><b>{a.kind}</b>: {a.summary} <span className="text-slate/60">({a.requested_by})</span></span>
-              <span className="flex shrink-0 gap-2"><button name="decision" value="approve" className="btn px-3 py-1">Approve</button><button name="decision" value="reject" className="btn-ghost px-3 py-1">Reject</button></span>
+              <span className="flex shrink-0 gap-2"><PendingButton name="decision" value="approve" className="btn px-3 py-1" pendingText="Approving…">Approve</PendingButton><PendingButton name="decision" value="reject" className="btn-ghost px-3 py-1" pendingText="Rejecting…">Reject</PendingButton></span>
             </form>
           ))}
         </section>

@@ -9,7 +9,7 @@ import { audit } from "@/lib/audit";
 import { executeRefund, fulfilOrder, trackShipments, followUps } from "@/lib/engine/orders";
 import { syncInventory } from "@/lib/engine/inventory";
 import { flushOutbox } from "@/lib/outbox";
-import { listCandidate, queueResearch } from "@/lib/research/agent";
+import { listApprovedCandidates, queueResearch } from "@/lib/research/agent";
 
 export async function runResearchNow() {
   await requireOwner();
@@ -86,13 +86,23 @@ export async function togglePause(f: FormData) {
 export async function decideApproval(f: FormData) {
   await requireOwner();
   const id = String(f.get("id"));
+  const back = String(f.get("back") || "/admin");
   const decision = f.get("decision") === "approve" ? "approved" : "rejected";
   const a = await one<{ kind: string; subject_id: string; status: string }>("UPDATE approvals SET status=$2, decided_by='owner', decided_at=now() WHERE id=$1 AND status='pending' RETURNING kind, subject_id, status", [id, decision]);
-  if (!a) return;
+  if (!a) {
+    // Usually a stale page: the item was already decided, or cleared when live research was turned on.
+    const old = await one<{ status: string }>("SELECT status FROM approvals WHERE id=$1", [id]);
+    revalidatePath("/admin"); revalidatePath("/admin/research");
+    redirect(`${back}?msg=${encodeURIComponent(old ? `That item was already ${old.status === "expired" ? "cleared (it was simulated test data)" : old.status}. The page has been refreshed.` : "That item no longer exists. The page has been refreshed.")}`);
+  }
   await audit("owner", `approval.${decision}`, { type: "approval", id }, { kind: a.kind });
+  let msg = decision === "approved" ? "Approved." : "Rejected.";
   if (a.kind === "new_product") {
-    if (decision === "approved") await listCandidate(a.subject_id, "owner");
-    else await q("UPDATE product_candidates SET status='dismissed', updated_at=now() WHERE id=$1", [a.subject_id]);
+    if (decision === "approved") {
+      // Listing (incl. AI copywriting) runs in the background worker so this button answers instantly.
+      await q("UPDATE product_candidates SET status='approved', decision_reason='Approved by owner; being listed by the background worker', updated_at=now() WHERE id=$1 AND status <> 'listed'", [a.subject_id]);
+      msg = "Approved. The product will appear on the store within about a minute.";
+    } else await q("UPDATE product_candidates SET status='dismissed', decision_reason='Rejected by owner', updated_at=now() WHERE id=$1", [a.subject_id]);
   }
   if (a.kind === "discontinue" && decision === "approved") {
     await q("UPDATE products SET status='discontinued', updated_at=now() WHERE id=$1", [Number(a.subject_id)]);
@@ -102,7 +112,24 @@ export async function decideApproval(f: FormData) {
     if (decision === "approved") { await q("UPDATE refunds SET status='pending' WHERE id=$1", [a.subject_id]); await executeRefund(a.subject_id); }
     else await q("UPDATE refunds SET status='failed' WHERE id=$1", [a.subject_id]);
   }
-  revalidatePath("/admin");
+  revalidatePath("/admin"); revalidatePath("/admin/research");
+  redirect(`${back}?msg=${encodeURIComponent(msg)}`);
+}
+
+/** Approve every waiting product at or above the owner's chosen score. Listing happens in the background worker. */
+export async function bulkApproveProducts(f: FormData) {
+  await requireOwner();
+  const min = Math.max(0, Math.min(100, Math.round(Number(f.get("minScore")) || 60)));
+  const rows = await q<{ id: string; subject_id: string }>(
+    `UPDATE approvals a SET status='approved', decided_by='owner', decided_at=now()
+     FROM product_candidates c WHERE a.status='pending' AND a.kind='new_product' AND c.id::text=a.subject_id AND c.total_score >= $1
+     RETURNING a.id, a.subject_id`, [min]);
+  if (rows.length) {
+    await q("UPDATE product_candidates SET status='approved', decision_reason='Approved by owner; being listed by the background worker', updated_at=now() WHERE id::text = ANY($1) AND status <> 'listed'", [rows.map((r) => r.subject_id)]);
+    await audit("owner", "approval.bulk_approved", { type: "approval", id: "bulk" }, { minScore: min, count: rows.length });
+  }
+  revalidatePath("/admin"); revalidatePath("/admin/research");
+  redirect(`/admin/research?msg=${encodeURIComponent(rows.length ? `Approved ${rows.length} product${rows.length === 1 ? "" : "s"} with score ${min} or higher. They will appear on the store within about a minute.` : `Nothing waiting has a score of ${min} or higher.`)}`);
 }
 
 export async function saveLimits(f: FormData) {
@@ -126,7 +153,7 @@ export async function runJobsNow() {
   const s = await getSettings();
   if (s.mode.supplierOrders === "live") throw new Error("Manual job runs are only available in test mode");
   for (const o of await q<{ id: string }>("SELECT id FROM orders WHERE status='paid'")) await fulfilOrder(o.id);
-  await trackShipments(); await followUps(); await syncInventory(); await flushOutbox();
+  await trackShipments(); await followUps(); await syncInventory(); await flushOutbox(); await listApprovedCandidates();
   await audit("owner", "jobs.run_manually");
   revalidatePath("/admin");
 }

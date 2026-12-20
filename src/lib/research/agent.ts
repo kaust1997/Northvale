@@ -123,18 +123,22 @@ export async function runResearch(opts: { categories?: string[]; runId?: string 
             }
           }
 
-          const row = (await one<{ id: string }>(
+          const row = (await one<{ id: string; status: string }>(
             `INSERT INTO product_candidates (supplier_code, supplier_product_id, supplier_variant_id, title, category_slug, keyword, cost_cents, shipping_cents, ship_days_min, ship_days_max,
                stock_qty, images, facts, signals, scores, total_score, risk_flags, suggested_price_cents, status, decision_reason, llm_review, run_id, updated_at)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22, now())
              ON CONFLICT (supplier_code, supplier_product_id) DO UPDATE SET cost_cents=EXCLUDED.cost_cents, shipping_cents=EXCLUDED.shipping_cents, stock_qty=EXCLUDED.stock_qty,
                signals=EXCLUDED.signals, scores=EXCLUDED.scores, total_score=EXCLUDED.total_score, risk_flags=EXCLUDED.risk_flags, suggested_price_cents=EXCLUDED.suggested_price_cents,
-               status=EXCLUDED.status, decision_reason=EXCLUDED.decision_reason, llm_review=EXCLUDED.llm_review, run_id=EXCLUDED.run_id, updated_at=now()
-             RETURNING id`,
+               -- An owner decision (approved / listed / dismissed) is never overwritten by a later research run.
+               status=CASE WHEN product_candidates.status IN ('approved','listed','dismissed') THEN product_candidates.status ELSE EXCLUDED.status END,
+               decision_reason=CASE WHEN product_candidates.status IN ('approved','listed','dismissed') THEN product_candidates.decision_reason ELSE EXCLUDED.decision_reason END,
+               llm_review=EXCLUDED.llm_review, run_id=EXCLUDED.run_id, updated_at=now()
+             RETURNING id, status`,
             [c.supplierCode, c.supplierProductId, c.supplierVariantId ?? null, c.title, c.categorySlug, c.keyword, c.costCents, c.shippingCents, c.shipDaysMin, c.shipDaysMax, c.stockQty,
              JSON.stringify(c.images), JSON.stringify(c.facts), JSON.stringify(c.signals), JSON.stringify({ ...sc.scores, reasons: sc.reasons, marginPct: sc.marginPct }), sc.total, comp.flags,
              sc.priceCents, status, reason, review ? JSON.stringify(review) : null, run]))!;
 
+          if (row.status !== status) continue; // already decided by the owner earlier
           if (status === "rejected") rejected++;
           else recommended++;
           if (status === "awaiting_approval") {
@@ -162,7 +166,7 @@ export async function listCandidate(candidateId: string, actor: string): Promise
     ship_days_min: number; ship_days_max: number; stock_qty: number; images: object[]; facts: Record<string, string>; suggested_price_cents: number; status: string }>("SELECT * FROM product_candidates WHERE id=$1", [candidateId]);
   if (!c) throw new Error("candidate not found");
   const already = await one<{ id: number }>("SELECT id FROM products WHERE source_candidate_id=$1", [candidateId]);
-  if (already) return already.id;
+  if (already) { await q("UPDATE product_candidates SET status='listed', updated_at=now() WHERE id=$1", [candidateId]); return already.id; }
   const sup = await one<{ id: number; approved: boolean; adapter: string }>("SELECT id, approved, adapter FROM suppliers WHERE code=$1", [c.supplier_code]);
   if (!sup) throw new Error(`Supplier ${c.supplier_code} is not set up`);
   if (!sup.approved && actor !== "owner") throw new Error("Supplier is not approved");
@@ -188,6 +192,32 @@ export async function listCandidate(candidateId: string, actor: string): Promise
   await q("UPDATE product_candidates SET status='listed', updated_at=now() WHERE id=$1", [c.id]);
   await audit(actor, actor === "owner" ? "product.listed_by_owner" : "product.auto_listed", { type: "product", id: p.id }, { candidateId, price: c.suggested_price_cents, copy: listing.generatedBy });
   return p.id;
+}
+
+/**
+ * List candidates the owner approved. Runs in the background worker so the Approve button answers instantly
+ * (AI copywriting can take a while). A failure puts the product back in the owner's queue with the reason.
+ */
+export async function listApprovedCandidates(limit = 5) {
+  const rows = await q<{ id: string; title: string }>("SELECT id, title FROM product_candidates WHERE status='approved' ORDER BY updated_at LIMIT $1", [limit]);
+  const out: { id: string; ok: boolean; error?: string }[] = [];
+  for (const r of rows) {
+    try {
+      await listCandidate(r.id, "owner");
+      console.log(`[approvals] listed "${r.title}"`);
+      out.push({ id: r.id, ok: true });
+    } catch (e) {
+      const msg = (e as Error).message;
+      console.error(`[approvals] listing "${r.title}" failed:`, msg);
+      await q("UPDATE product_candidates SET status='awaiting_approval', decision_reason=$2, updated_at=now() WHERE id=$1 AND status='approved'", [r.id, `Listing failed: ${msg}. Fix the cause, then approve again.`]);
+      await q(`INSERT INTO approvals (kind, subject_type, subject_id, summary, payload, requested_by)
+               SELECT 'new_product','candidate',$1,$2,$3,'system' WHERE NOT EXISTS (SELECT 1 FROM approvals WHERE subject_type='candidate' AND subject_id=$1 AND status='pending')`,
+        [r.id, `"${r.title}" (listing failed, try again)`, JSON.stringify({ reason: `Listing failed: ${msg}` })]);
+      await alert("warning", "listing_failed", `Could not list "${r.title}": ${msg}`, { candidateId: r.id });
+      out.push({ id: r.id, ok: false, error: msg });
+    }
+  }
+  return out;
 }
 
 /** Review live products: recommend discontinuing weak ones; pause immediately on safety complaints. */

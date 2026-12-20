@@ -1,5 +1,6 @@
 "use client";
 import { startTransition, useActionState } from "react";
+import { useFormStatus } from "react-dom";
 
 type Action = (s: { error?: string; ok?: boolean }, f: FormData) => Promise<{ error?: string; ok?: boolean }>;
 export function ActionForm({ action, children, submit, success, className = "space-y-4" }: { action: Action; children: React.ReactNode; submit: string; success?: string; className?: string }) {
@@ -12,4 +13,11 @@ export function ActionForm({ action, children, submit, success, className = "spa
       <button className="btn" disabled={pending}>{pending ? "Please wait…" : submit}</button>
     </form>
   );
+}
+
+/** Submit button that shows it is working while its form's server action runs. */
+export function PendingButton({ children, pendingText = "Working…", className = "btn", name, value }: { children: React.ReactNode; pendingText?: string; className?: string; name?: string; value?: string }) {
+  const { pending, data } = useFormStatus();
+  const mine = pending && (!name || data?.get(name) === value);
+  return <button className={className} name={name} value={value} disabled={pending}>{mine ? pendingText : children}</button>;
 }

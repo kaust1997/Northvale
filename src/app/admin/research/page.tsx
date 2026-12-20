@@ -6,24 +6,29 @@ import { getSettings } from "@/lib/controls";
 import { fmt } from "@/lib/money";
 import { llmAvailable } from "@/lib/llm";
 import { cjCatalog, googleTrends } from "@/lib/research/sources";
-import { decideApproval, runResearchNow, setLiveResearch, saveResearchSettings, setCategoryRules, setSupplierApproval } from "../actions";
+import { PendingButton } from "@/components/Forms";
+import { bulkApproveProducts, decideApproval, runResearchNow, setLiveResearch, saveResearchSettings, setCategoryRules, setSupplierApproval } from "../actions";
 
 export const metadata = { title: "Product research", robots: { index: false } };
 const badge: Record<string, string> = { listed: "bg-pine text-birch", awaiting_approval: "bg-maple text-white", rejected: "bg-stone", approved: "bg-pine/70 text-birch", dismissed: "bg-stone" };
 
-export default async function Research({ searchParams }: { searchParams: Promise<{ status?: string }> }) {
+export default async function Research({ searchParams }: { searchParams: Promise<{ status?: string; msg?: string }> }) {
   if (!(await isAdmin())) redirect("/admin/login");
-  const filter = (await searchParams).status;
+  const { status: filter, msg } = await searchParams;
   const s = await getSettings();
   const [cands, runs, cats, sups, pending] = await Promise.all([
-    q<{ id: string; title: string; supplier_code: string; category_slug: string; total_score: number; status: string; decision_reason: string; suggested_price_cents: number; cost_cents: number; shipping_cents: number; ship_days_min: number; ship_days_max: number; scores: Record<string, number | string[]>; risk_flags: string[] }>(
-      `SELECT * FROM product_candidates ${filter ? "WHERE status=$1" : "WHERE status <> 'dismissed'"} ORDER BY (status='awaiting_approval') DESC, total_score DESC LIMIT 100`, filter ? [filter] : []),
+    q<{ id: string; title: string; supplier_code: string; category_slug: string; total_score: number; status: string; decision_reason: string; suggested_price_cents: number; cost_cents: number; shipping_cents: number; ship_days_min: number; ship_days_max: number; scores: Record<string, number | string[]>; risk_flags: string[]; stuck: boolean }>(
+      `SELECT *, (status='approved' AND updated_at < now() - interval '2 minutes') AS stuck FROM product_candidates ${filter ? "WHERE status=$1" : "WHERE status <> 'dismissed'"} ORDER BY (status='awaiting_approval') DESC, total_score DESC LIMIT 100`, filter ? [filter] : []),
     q<{ started_at: Date | null; queued_at: Date; finished_at: Date | null; status: string; error: string | null; requested_by: string; stale: boolean; found: number; recommended: number; auto_listed: number; rejected: number; notes: string[]; sources: string[] }>("SELECT *, (status='queued' AND queued_at < now() - interval '2 minutes') AS stale FROM research_runs ORDER BY queued_at DESC LIMIT 5"),
     q<{ slug: string; name: string; approved_for_auto_listing: boolean; research_keywords: string[] }>("SELECT slug, name, approved_for_auto_listing, research_keywords FROM categories ORDER BY sort"),
     q<{ code: string; name: string; approved: boolean; status: string; rating: string | null; adapter: string }>("SELECT code, name, approved, status, rating, adapter FROM suppliers ORDER BY code"),
-    q<{ id: string; kind: string; summary: string; payload: { reason?: string } }>("SELECT id, kind, summary, payload FROM approvals WHERE status='pending' AND kind IN ('new_product','discontinue') ORDER BY created_at"),
+    q<{ id: string; kind: string; summary: string; payload: { reason?: string }; score: number | null }>(`SELECT a.id, a.kind, a.summary, a.payload, c.total_score AS score FROM approvals a
+      LEFT JOIN product_candidates c ON a.kind='new_product' AND c.id::text=a.subject_id
+      WHERE a.status='pending' AND a.kind IN ('new_product','discontinue') ORDER BY c.total_score DESC NULLS LAST, a.created_at`),
   ]);
   const busy = runs.some((r) => r.status === "queued" || r.status === "running");
+  const listing = cands.filter((c) => c.status === "approved").length;
+  const listingStuck = cands.some((c) => c.stuck);
   const sourceRows = [
     ["Simulated market (test data)", !s.research.liveData, "Used while research is in test mode"],
     ["CJdropshipping catalogue", cjCatalog.available(), "Set CJ_API_KEY"],
@@ -40,7 +45,15 @@ export default async function Research({ searchParams }: { searchParams: Promise
         </div>
         <form action={runResearchNow}><button className="btn" disabled={busy}>{busy ? "Research running…" : "Run research now"}</button></form>
       </div>
-      {busy && <meta httpEquiv="refresh" content="10" />}
+      {(busy || listing > 0) && <meta httpEquiv="refresh" content="10" />}
+      {msg && <p role="status" className="card border-pine p-4 text-sm text-pine">{msg}</p>}
+      {listing > 0 && (
+        <p className={`card p-4 text-sm ${listingStuck ? "border-maple text-maple" : ""}`}>
+          {listingStuck
+            ? `${listing} approved product${listing === 1 ? " is" : "s are"} still waiting to be listed after 2 minutes. The background worker (northvale-worker on Render) does the listing: check it is running and look for [approvals] lines in its logs.`
+            : `Listing ${listing} approved product${listing === 1 ? "" : "s"} in the background… this page refreshes every 10 seconds.`}
+        </p>
+      )}
       {runs[0] && (
         <section className={`card p-5 text-sm ${runs[0].status === "failed" ? "border-maple" : ""}`}>
           <h2 className="font-medium">Latest run: {runs[0].status === "queued" ? "waiting for the background worker to start it (usually under 20 seconds)…" : runs[0].status === "running" ? "running… this page refreshes every 10 seconds. A live run takes a few minutes." : runs[0].status === "failed" ? "failed" : "finished"}</h2>
@@ -110,12 +123,22 @@ export default async function Research({ searchParams }: { searchParams: Promise
 
       {pending.length > 0 && (
         <section className="card p-5">
-          <h2 className="font-medium">Waiting for your decision ({pending.length})</h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-medium">Waiting for your decision ({pending.length})</h2>
+            {pending.some((a) => a.kind === "new_product") && (
+              <form action={bulkApproveProducts} className="flex items-center gap-2 text-sm">
+                <label htmlFor="minScore">Approve all products with score ≥</label>
+                <input id="minScore" name="minScore" type="number" min={0} max={100} defaultValue={60} className="input w-20 py-1" />
+                <PendingButton className="btn px-3 py-1" pendingText="Approving…">Approve all</PendingButton>
+              </form>
+            )}
+          </div>
           {pending.map((a) => (
             <form key={a.id} action={decideApproval} className="mt-3 flex items-center justify-between gap-3 border-t border-stone pt-3 text-sm">
               <input type="hidden" name="id" value={a.id} />
+              <input type="hidden" name="back" value="/admin/research" />
               <span><b>{a.kind === "new_product" ? "List" : "Discontinue"}</b>: {a.summary}<span className="block text-xs text-slate/60">{a.payload?.reason}</span></span>
-              <span className="flex shrink-0 gap-2"><button name="decision" value="approve" className="btn px-3 py-1">Approve</button><button name="decision" value="reject" className="btn-ghost px-3 py-1">Reject</button></span>
+              <span className="flex shrink-0 gap-2"><PendingButton name="decision" value="approve" className="btn px-3 py-1" pendingText="Approving…">Approve</PendingButton><PendingButton name="decision" value="reject" className="btn-ghost px-3 py-1" pendingText="Rejecting…">Reject</PendingButton></span>
             </form>
           ))}
         </section>
@@ -136,7 +159,7 @@ export default async function Research({ searchParams }: { searchParams: Promise
               <td className="pr-2">{fmt(c.cost_cents + c.shipping_cents)}</td>
               <td className="pr-2">{typeof c.scores.marginPct === "number" ? `${Math.round(c.scores.marginPct * 100)}%` : "—"}</td>
               <td className="pr-2">{c.ship_days_min}–{c.ship_days_max} d</td>
-              <td className="pr-2"><span className={`rounded px-1.5 py-0.5 ${badge[c.status] ?? "bg-stone"}`}>{c.status.replace("_", " ")}</span></td>
+              <td className="pr-2"><span className={`rounded px-1.5 py-0.5 ${badge[c.status] ?? "bg-stone"}`}>{c.status === "approved" ? "approved, listing…" : c.status.replace("_", " ")}</span></td>
               <td className="max-w-md text-slate/70">{c.decision_reason}</td>
             </tr>
           ))}</tbody>

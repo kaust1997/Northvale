@@ -98,3 +98,32 @@ test("dashboard research requests are queued once and run by the worker", async 
   assert.ok(last!.finished_at);
   assert.equal(await processResearchQueue(), null);
 });
+
+test("owner-approved products are listed by the worker, survive re-runs, and failures return to the queue with a reason", async () => {
+  const { listApprovedCandidates } = await import("../src/lib/research/agent");
+  const a = await one<{ id: string; subject_id: string }>("SELECT a.id, a.subject_id FROM approvals a WHERE a.kind='new_product' AND a.status='pending' LIMIT 1");
+  assert.ok(a, "need a pending approval");
+  // What the Approve button does: mark decided, hand listing to the worker.
+  await q("UPDATE approvals SET status='approved', decided_by='owner', decided_at=now() WHERE id=$1", [a!.id]);
+  await q("UPDATE product_candidates SET status='approved' WHERE id=$1", [a!.subject_id]);
+  await runResearch(); // a research run before the worker gets to it must not undo the decision
+  assert.equal((await one<{ status: string }>("SELECT status FROM product_candidates WHERE id=$1", [a!.subject_id]))!.status, "approved");
+  assert.equal((await one<{ n: number }>("SELECT count(*)::int AS n FROM approvals WHERE subject_id=$1 AND status='pending'", [a!.subject_id]))!.n, 0);
+  const res = await listApprovedCandidates();
+  assert.ok(res.some((r) => r.id === a!.subject_id && r.ok));
+  assert.equal((await one<{ status: string }>("SELECT status FROM product_candidates WHERE id=$1", [a!.subject_id]))!.status, "listed");
+  await runResearch();
+  assert.equal((await one<{ status: string }>("SELECT status FROM product_candidates WHERE id=$1", [a!.subject_id]))!.status, "listed");
+
+  // Failure: supplier missing. Goes back to the owner's queue with the reason, plus an alert.
+  const b = await one<{ id: string }>("SELECT id FROM product_candidates WHERE status IN ('awaiting_approval','rejected') LIMIT 1");
+  await q("UPDATE approvals SET status='approved' WHERE subject_id=$1 AND status='pending'", [b!.id]);
+  await q("UPDATE product_candidates SET status='approved', supplier_code='gone' WHERE id=$1", [b!.id]);
+  const fail = await listApprovedCandidates();
+  assert.ok(fail.some((r) => r.id === b!.id && !r.ok));
+  const back = await one<{ status: string; decision_reason: string }>("SELECT status, decision_reason FROM product_candidates WHERE id=$1", [b!.id]);
+  assert.equal(back!.status, "awaiting_approval");
+  assert.match(back!.decision_reason, /Listing failed: Supplier gone is not set up/);
+  assert.ok(await one("SELECT 1 FROM approvals WHERE subject_id=$1 AND status='pending'", [b!.id]));
+  assert.ok(await one("SELECT 1 FROM alerts WHERE kind='listing_failed'"));
+});

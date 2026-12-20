@@ -7,7 +7,7 @@ import { alert } from "../src/lib/audit";
 import { fulfilOrder, trackShipments, followUps } from "../src/lib/engine/orders";
 import { syncInventory } from "../src/lib/engine/inventory";
 import { flushOutbox } from "../src/lib/outbox";
-import { queueResearch, processResearchQueue, reviewCatalogue } from "../src/lib/research/agent";
+import { queueResearch, processResearchQueue, reviewCatalogue, listApprovedCandidates } from "../src/lib/research/agent";
 
 const every = (ms: number, name: string, fn: () => Promise<unknown>) => {
   let running = false;
@@ -35,6 +35,7 @@ if (process.argv[1]?.endsWith("worker.ts")) {
   every(60_000, "inventory", syncInventory);
   every(5_000, "outbox", flushOutbox);
   every(15_000, "research-queue", processResearchQueue);
+  every(10_000, "approved-listings", listApprovedCandidates);
   every(6 * 3600_000, "research-schedule", () => queueResearch("schedule"));
   every(24 * 3600_000, "catalogue-review", reviewCatalogue);
   process.on("SIGTERM", async () => { await pool().end(); process.exit(0); });
