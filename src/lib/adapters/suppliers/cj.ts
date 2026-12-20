@@ -17,6 +17,8 @@ const BASE = process.env.CJ_API_BASE ?? "https://developers.cjdropshipping.com/a
 let last = 0;
 async function throttle() { const wait = last + 1100 - Date.now(); if (wait > 0) await new Promise((r) => setTimeout(r, wait)); last = Date.now(); }
 
+export async function cjToken(): Promise<string> { return token(); }
+
 async function token(): Promise<string> {
   const cached = await one<{ value: { token: string } }>("SELECT value FROM api_cache WHERE key='cj:token' AND expires_at > now()");
   if (cached) return cached.value.token;
@@ -108,9 +110,10 @@ export async function cjFreight(vid: string): Promise<{ cents: number; min: numb
   const key = `cj:freight:${vid}`;
   const c = await one<{ value: { cents: number; min: number; max: number; name: string } }>("SELECT value FROM api_cache WHERE key=$1 AND expires_at > now()", [key]);
   if (c) return c.value;
-  const opts = await cjPost<{ logisticName: string; logisticPrice: number; logisticAging: string }[]>("/logistic/freightCalculate", {
+  // Errors propagate so the research run can report them instead of silently skipping.
+  const opts = (await cjPost<{ logisticName: string; logisticPrice: number; logisticAging: string }[] | null>("/logistic/freightCalculate", {
     startCountryCode: process.env.CJ_FROM_COUNTRY ?? "CN", endCountryCode: "CA", products: [{ quantity: 1, vid }],
-  }).catch(() => []);
+  })) ?? [];
   const preferred = process.env.CJ_LOGISTIC_NAME;
   const pick = opts.find((o) => o.logisticName === preferred) ?? [...opts].sort((a, b) => a.logisticPrice - b.logisticPrice)[0];
   if (!pick) return null;

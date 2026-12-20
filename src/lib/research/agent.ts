@@ -13,6 +13,7 @@ import { one, q } from "../db";
 import { audit, alert } from "../audit";
 import { getSettings } from "../controls";
 import { activeSources, googleTrends, internalSignals } from "./sources";
+import { cjToken } from "../adapters/suppliers/cj";
 import { screen } from "./compliance";
 import { scoreCandidate } from "./scoring";
 import { llmAvailable, llmJson } from "../llm";
@@ -29,13 +30,52 @@ const RISK_SYSTEM = `You review products for a small Canadian online home-goods 
 Flag anything that could be counterfeit or infringe a trademark or design, is regulated in Canada (children's products, cosmetics, natural health products, electrical items needing CSA/ULC certification, items with batteries), could be unsafe, or tends to generate complaints because photos or titles overstate it.
 Be concise and specific. If you are not sure, say medium.`;
 
-export async function runResearch(opts: { categories?: string[] } = {}) {
+/** Queue a research run for the background worker (a live run takes minutes; the dashboard must not wait). */
+export async function queueResearch(requestedBy: string): Promise<boolean> {
+  const busy = await one("SELECT 1 FROM research_runs WHERE status IN ('queued','running')");
+  if (busy) return false;
+  await q("INSERT INTO research_runs (status, requested_by, started_at) VALUES ('queued',$1,NULL)", [requestedBy]);
+  await audit(requestedBy, "research.queued");
+  return true;
+}
+
+/** Worker: pick up a queued run, if any, and execute it. */
+export async function processResearchQueue() {
+  await q("UPDATE research_runs SET status='failed', error='Stopped responding (worker restarted?)', finished_at=now() WHERE status='running' AND started_at < now() - interval '45 minutes'");
+  const run = await one<{ id: string }>(`UPDATE research_runs SET status='running', started_at=now() WHERE id = (
+      SELECT id FROM research_runs WHERE status='queued' ORDER BY queued_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id`);
+  if (!run) return null;
+  console.log(`[research] run ${run.id} started`);
+  try {
+    const r = await runResearch({ runId: run.id });
+    console.log(`[research] run ${run.id} finished: ${r.found} found, ${r.recommended} recommended, ${r.autoListed} auto-listed, ${r.rejected} rejected`);
+    for (const n of r.notes) console.log(`[research]   note: ${n}`);
+    return r;
+  } catch (e) {
+    console.error(`[research] run ${run.id} FAILED:`, e);
+    await q("UPDATE research_runs SET status='failed', error=$2, finished_at=now() WHERE id=$1", [run.id, (e as Error).message]);
+    await alert("warning", "research_failed", `Product research failed: ${(e as Error).message}`);
+    return null;
+  }
+}
+
+export async function runResearch(opts: { categories?: string[]; runId?: string } = {}) {
   const s = await getSettings();
-  const run = (await one<{ id: string }>("INSERT INTO research_runs (sources) VALUES ($1) RETURNING id", [[]]))!.id;
+  const run = opts.runId ?? (await one<{ id: string }>("INSERT INTO research_runs (sources, status, started_at) VALUES ($1,'running',now()) RETURNING id", [[]]))!.id;
   const sources = activeSources(s.research.liveData);
   const notes: string[] = [];
-  if (!sources.length) notes.push("No live product data source is configured (set CJ_API_KEY).");
+  const skips = new Map<string, number>();
+  const skip = (reason: string) => skips.set(reason, (skips.get(reason) ?? 0) + 1);
+  if (!sources.length) notes.push("No live product data source is configured (set CJ_API_KEY on northvale-worker).");
   if (s.research.liveData && !googleTrends.available()) notes.push("Google Trends API not configured; demand uses supplier listing counts only.");
+  if (s.research.liveData && sources.some((x) => x.name === "cjdropshipping")) {
+    try { await cjToken(); notes.push("Signed in to CJdropshipping."); }
+    catch (e) {
+      const msg = `CJdropshipping sign-in failed: ${(e as Error).message}. Check CJ_API_KEY on northvale-worker.`;
+      await q("UPDATE research_runs SET status='failed', error=$2, finished_at=now(), notes=$3 WHERE id=$1", [run, msg, JSON.stringify(notes)]);
+      throw new Error(msg);
+    }
+  }
 
   const cats = await q<{ slug: string; approved_for_auto_listing: boolean; research_keywords: string[] }>(
     "SELECT slug, approved_for_auto_listing, research_keywords FROM categories WHERE cardinality(research_keywords) > 0 AND ($1::text[] IS NULL OR slug = ANY($1))", [opts.categories ?? null]);
@@ -48,7 +88,8 @@ export async function runResearch(opts: { categories?: string[] } = {}) {
       const trend = s.research.liveData ? await googleTrends.interest(keyword) : null;
       for (const src of sources) {
         let cands: RawCandidate[] = [];
-        try { cands = await src.find(keyword, cat.slug); } catch (e) { notes.push(`${src.name} failed for "${keyword}": ${(e as Error).message}`); continue; }
+        try { cands = await src.find(keyword, cat.slug, skip); } catch (e) { notes.push(`${src.name} failed for "${keyword}": ${(e as Error).message}`); continue; }
+        console.log(`[research] ${src.name} "${keyword}": ${cands.length} usable products`);
         for (const c of cands) {
           found++;
           if (trend) { c.signals.trend = trend; c.signals.sources.push("google-trends"); }
@@ -103,10 +144,13 @@ export async function runResearch(opts: { categories?: string[] } = {}) {
           }
           if (status === "approved") { await listCandidate(row.id, "agent:research"); autoListed++; }
         }
+        await q("UPDATE research_runs SET found=$2, recommended=$3, auto_listed=$4, rejected=$5 WHERE id=$1", [run, found, recommended, autoListed, rejected]);
       }
     }
   }
-  await q("UPDATE research_runs SET finished_at=now(), sources=$2, found=$3, recommended=$4, auto_listed=$5, rejected=$6, notes=$7 WHERE id=$1",
+  for (const [reason, n] of skips) notes.push(`Skipped ${n}: ${reason}`);
+  if (!cats.length) notes.push("No categories have research keywords.");
+  await q("UPDATE research_runs SET status='done', finished_at=now(), sources=$2, found=$3, recommended=$4, auto_listed=$5, rejected=$6, notes=$7 WHERE id=$1",
     [run, sources.map((x) => x.name), found, recommended, autoListed, rejected, JSON.stringify(notes)]);
   await audit("agent:research", "research.run", { type: "research_run", id: run }, { found, recommended, autoListed, rejected, notes });
   return { runId: run, found, recommended, autoListed, rejected, notes };

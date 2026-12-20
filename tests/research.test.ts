@@ -86,3 +86,15 @@ test("catalogue review pauses products with safety complaints", async () => {
 test("ordinary kitchen products are not false positives", () => {
   for (const t of ["Food-grade silicone utensil set", "Two-stage manual knife sharpener", "Glass food storage containers"]) assert.equal(screen(t).blocked, false, t);
 });
+
+test("dashboard research requests are queued once and run by the worker", async () => {
+  const { queueResearch, processResearchQueue } = await import("../src/lib/research/agent");
+  assert.equal(await queueResearch("owner"), true);
+  assert.equal(await queueResearch("owner"), false); // no duplicates while one is waiting
+  const r = await processResearchQueue();
+  assert.ok(r && r.found > 0);
+  const last = await one<{ status: string; finished_at: Date | null }>("SELECT status, finished_at FROM research_runs ORDER BY queued_at DESC LIMIT 1");
+  assert.equal(last!.status, "done");
+  assert.ok(last!.finished_at);
+  assert.equal(await processResearchQueue(), null);
+});

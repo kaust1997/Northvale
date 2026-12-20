@@ -9,12 +9,12 @@ import { audit } from "@/lib/audit";
 import { executeRefund, fulfilOrder, trackShipments, followUps } from "@/lib/engine/orders";
 import { syncInventory } from "@/lib/engine/inventory";
 import { flushOutbox } from "@/lib/outbox";
-import { listCandidate, runResearch, reviewCatalogue } from "@/lib/research/agent";
+import { listCandidate, queueResearch } from "@/lib/research/agent";
 
 export async function runResearchNow() {
   await requireOwner();
-  await runResearch();
-  await reviewCatalogue();
+  // Runs in the background worker; the page shows progress.
+  await queueResearch("owner");
   revalidatePath("/admin/research");
 }
 
@@ -33,6 +33,13 @@ export async function setLiveResearch(f: FormData) {
   const on = f.get("on") === "1";
   if (on && !process.env.CJ_API_KEY) return; // button is disabled in this case; guard against direct posts
   await setSetting("research", { ...s.research, liveData: on, autoListEnabled: on ? false : s.research.autoListEnabled }, "owner");
+  if (on) {
+    // Clear simulated-market suggestions so the queue only shows real supplier products.
+    await q(`UPDATE approvals SET status='expired', decided_by='system', decided_at=now() WHERE status='pending' AND kind='new_product'
+             AND subject_id IN (SELECT c.id::text FROM product_candidates c JOIN suppliers su ON su.code=c.supplier_code WHERE su.adapter LIKE 'sim:%')`);
+    await q(`UPDATE product_candidates SET status='dismissed', decision_reason='Simulated test data, cleared when live research was turned on', updated_at=now()
+             WHERE status IN ('new','recommended','awaiting_approval') AND supplier_code IN (SELECT code FROM suppliers WHERE adapter LIKE 'sim:%')`);
+  }
   revalidatePath("/admin/research");
 }
 

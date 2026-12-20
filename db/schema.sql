@@ -427,3 +427,10 @@ CREATE TABLE IF NOT EXISTS owner_credentials (
   active        boolean NOT NULL DEFAULT false,            -- false until the first authenticator code is confirmed
   created_at    timestamptz NOT NULL DEFAULT now()
 );
+
+-- Research runs are queued by the dashboard or schedule and executed by the background worker.
+ALTER TABLE research_runs ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'done';
+ALTER TABLE research_runs ADD COLUMN IF NOT EXISTS requested_by text NOT NULL DEFAULT 'schedule';
+ALTER TABLE research_runs ADD COLUMN IF NOT EXISTS error text;
+ALTER TABLE research_runs ALTER COLUMN started_at DROP NOT NULL;
+ALTER TABLE research_runs ADD COLUMN IF NOT EXISTS queued_at timestamptz NOT NULL DEFAULT now();

@@ -28,7 +28,8 @@ export interface Signals {
 export interface CandidateSource {
   name: string;
   available(): boolean;
-  find(keyword: string, categorySlug: string): Promise<RawCandidate[]>;
+  /** skip() records why an item was left out, so nothing is dropped silently. */
+  find(keyword: string, categorySlug: string, skip?: (reason: string) => void): Promise<RawCandidate[]>;
 }
 
 /** Demand signal for a keyword (e.g. Google Trends API). Returns null when the source isn't configured. */

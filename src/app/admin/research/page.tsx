@@ -17,12 +17,13 @@ export default async function Research({ searchParams }: { searchParams: Promise
   const s = await getSettings();
   const [cands, runs, cats, sups, pending] = await Promise.all([
     q<{ id: string; title: string; supplier_code: string; category_slug: string; total_score: number; status: string; decision_reason: string; suggested_price_cents: number; cost_cents: number; shipping_cents: number; ship_days_min: number; ship_days_max: number; scores: Record<string, number | string[]>; risk_flags: string[] }>(
-      `SELECT * FROM product_candidates ${filter ? "WHERE status=$1" : ""} ORDER BY (status='awaiting_approval') DESC, total_score DESC LIMIT 100`, filter ? [filter] : []),
-    q<{ started_at: Date; found: number; recommended: number; auto_listed: number; rejected: number; notes: string[]; sources: string[] }>("SELECT * FROM research_runs ORDER BY started_at DESC LIMIT 5"),
+      `SELECT * FROM product_candidates ${filter ? "WHERE status=$1" : "WHERE status <> 'dismissed'"} ORDER BY (status='awaiting_approval') DESC, total_score DESC LIMIT 100`, filter ? [filter] : []),
+    q<{ started_at: Date | null; queued_at: Date; finished_at: Date | null; status: string; error: string | null; requested_by: string; stale: boolean; found: number; recommended: number; auto_listed: number; rejected: number; notes: string[]; sources: string[] }>("SELECT *, (status='queued' AND queued_at < now() - interval '2 minutes') AS stale FROM research_runs ORDER BY queued_at DESC LIMIT 5"),
     q<{ slug: string; name: string; approved_for_auto_listing: boolean; research_keywords: string[] }>("SELECT slug, name, approved_for_auto_listing, research_keywords FROM categories ORDER BY sort"),
     q<{ code: string; name: string; approved: boolean; status: string; rating: string | null; adapter: string }>("SELECT code, name, approved, status, rating, adapter FROM suppliers ORDER BY code"),
     q<{ id: string; kind: string; summary: string; payload: { reason?: string } }>("SELECT id, kind, summary, payload FROM approvals WHERE status='pending' AND kind IN ('new_product','discontinue') ORDER BY created_at"),
   ]);
+  const busy = runs.some((r) => r.status === "queued" || r.status === "running");
   const sourceRows = [
     ["Simulated market (test data)", !s.research.liveData, "Used while research is in test mode"],
     ["CJdropshipping catalogue", cjCatalog.available(), "Set CJ_API_KEY"],
@@ -37,8 +38,18 @@ export default async function Research({ searchParams }: { searchParams: Promise
           <h1 className="font-serif text-3xl text-pine">Product research</h1>
           <p className="text-sm text-slate/70">Data: <b>{s.research.liveData ? "live suppliers" : "simulated market"}</b> · Auto-listing: <b>{s.research.autoListEnabled ? `on, score ≥ ${s.research.minScore}, max ${s.research.maxAutoListPerDay}/day` : "off"}</b></p>
         </div>
-        <form action={runResearchNow}><button className="btn">Run research now</button></form>
+        <form action={runResearchNow}><button className="btn" disabled={busy}>{busy ? "Research running…" : "Run research now"}</button></form>
       </div>
+      {busy && <meta httpEquiv="refresh" content="10" />}
+      {runs[0] && (
+        <section className={`card p-5 text-sm ${runs[0].status === "failed" ? "border-maple" : ""}`}>
+          <h2 className="font-medium">Latest run: {runs[0].status === "queued" ? "waiting for the background worker to start it (usually under 20 seconds)…" : runs[0].status === "running" ? "running… this page refreshes every 10 seconds. A live run takes a few minutes." : runs[0].status === "failed" ? "failed" : "finished"}</h2>
+          <p className="mt-1">{runs[0].found} found · {runs[0].recommended} recommended · {runs[0].auto_listed} auto-listed · {runs[0].rejected} rejected</p>
+          {runs[0].error && <p className="mt-1 text-maple">{runs[0].error}</p>}
+          {runs[0].notes.length > 0 && <ul className="mt-2 list-disc pl-5 text-slate/70">{runs[0].notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+          {runs[0].stale && <p className="mt-2 text-maple">The worker hasn&apos;t picked this up after 2 minutes. In Render, check that northvale-worker is running and look at its Logs.</p>}
+        </section>
+      )}
 
       <section className={`card flex flex-wrap items-center justify-between gap-4 p-5 ${s.research.liveData ? "border-pine/50" : ""}`}>
         <div>
@@ -134,7 +145,7 @@ export default async function Research({ searchParams }: { searchParams: Promise
 
       <section className="card p-5 text-sm">
         <h2 className="font-medium">Recent runs</h2>
-        {runs.map((r, i) => <p key={i} className="mt-1">{new Date(r.started_at).toLocaleString("en-CA")}: {r.found} found, {r.recommended} recommended, {r.auto_listed} auto-listed, {r.rejected} rejected ({r.sources.join(", ") || "no sources"}){r.notes.length ? ` · ${r.notes.join(" ")}` : ""}</p>)}
+        {runs.map((r, i) => <p key={i} className="mt-1">{new Date(r.started_at ?? r.queued_at).toLocaleString("en-CA", { timeZone: "America/Toronto" })} · {r.status} · {r.found} found, {r.recommended} recommended, {r.auto_listed} auto-listed, {r.rejected} rejected ({r.sources.join(", ") || "—"}, started by {r.requested_by}){r.error ? ` · ${r.error}` : ""}</p>)}
       </section>
     </div>
   );

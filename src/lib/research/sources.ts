@@ -22,15 +22,18 @@ export const simulatedMarket: CandidateSource = {
 export const cjCatalog: CandidateSource = {
   name: "cjdropshipping",
   available: () => !!process.env.CJ_API_KEY,
-  async find(keyword, categorySlug) {
-    const items = (await cjSearch(keyword)).slice(0, 15);
+  async find(keyword, categorySlug, skip = () => {}) {
+    const all = await cjSearch(keyword);
+    if (!all.length) skip(`CJ search returned no products for "${keyword}"`);
+    const items = all.slice(0, Number(process.env.CJ_ITEMS_PER_KEYWORD ?? 8));
     const out: RawCandidate[] = [];
     for (const it of items) {
-      const d = await cjDetail(it.id).catch(() => null);
+      let d: Awaited<ReturnType<typeof cjDetail>> | null = null;
+      try { d = await cjDetail(it.id); } catch (e) { skip(`product details failed: ${(e as Error).message}`); continue; }
       const v = d?.variants?.[0];
-      if (!d || !v) continue;
-      const freight = await cjFreight(v.vid).catch(() => null);
-      if (!freight) continue; // no verified shipping to Canada: skip rather than guess
+      if (!d || !v) { skip("no variants listed"); continue; }
+      const freight = await cjFreight(v.vid).catch((e) => { skip(`shipping quote failed: ${(e as Error).message}`); return null; });
+      if (!freight) { skip("no shipping option to Canada"); continue; } // no verified shipping to Canada: skip rather than guess
       const facts: Record<string, string> = {};
       if (d.materialNameEn) facts.Material = d.materialNameEn;
       if (v.variantWeight) facts["Weight"] = `${v.variantWeight} g`;
