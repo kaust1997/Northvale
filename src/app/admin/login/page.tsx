@@ -1,7 +1,10 @@
+import { redirect } from "next/navigation";
 import { ActionForm } from "@/components/Forms";
+import { ownerIsSetUp } from "@/lib/owner";
 import { adminLogin } from "../actions";
 export const metadata = { title: "Owner sign in", robots: { index: false } };
-export default function AdminLogin() {
+export default async function AdminLogin() {
+  if (!(await ownerIsSetUp())) redirect("/admin/setup");
   return (
     <div className="mx-auto max-w-sm px-4 py-16">
       <h1 className="font-serif text-2xl text-pine">Owner sign in</h1>

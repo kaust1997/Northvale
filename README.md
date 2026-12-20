@@ -34,11 +34,11 @@ Everything that touches money goes through simulators until the owner verifies a
 docker compose up -d            # or use any PostgreSQL 14+
 cp .env.example .env.local      # then fill ADMIN_* using the next command
 npm install
-npm run admin:mfa -- 'a-long-owner-password'   # paste output into .env.local, add secret to your authenticator app
+# set SETUP_TOKEN and APP_SECRET in .env.local, then visit /admin to create the owner login
 npm run db:migrate && npm run db:seed
 npm run dev                     # storefront at http://localhost:3000, owner dashboard at /admin
 npm run worker                  # in a second terminal: background automation
-npm test                        # 28 scenario tests (uses database northvale_test)
+npm test                        # 31 scenario tests (uses database northvale_test)
 ```
 Tests need a database named `northvale_test` (or set `TEST_DATABASE_URL`). They wipe it each run.
 

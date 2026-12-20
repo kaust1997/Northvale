@@ -2,6 +2,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createSession, isAdmin, rateLimited, recordAttempt, verifyPassword, verifyTotp } from "@/lib/auth";
+import { ownerCredentials } from "@/lib/owner";
 import { emergencyPause, getSettings, resume, setSetting } from "@/lib/controls";
 import { q, one } from "@/lib/db";
 import { audit } from "@/lib/audit";
@@ -46,8 +47,9 @@ export async function setSupplierApproval(f: FormData) {
 async function requireOwner() { if (!(await isAdmin())) throw new Error("Unauthorized"); }
 
 export async function adminLogin(_: unknown, f: FormData): Promise<{ error?: string }> {
-  const hash = process.env.ADMIN_PASSWORD_HASH, secret = process.env.ADMIN_TOTP_SECRET;
-  if (!hash || !secret) return { error: "Owner login is not configured. Run `npm run admin:mfa` and set the two environment variables." };
+  const creds = await ownerCredentials();
+  if (!creds) redirect("/admin/setup");
+  const { passwordHash: hash, totpSecret: secret } = creds;
   if (await rateLimited("admin")) return { error: "Too many attempts. Locked for 15 minutes." };
   const ok = verifyPassword(String(f.get("password") ?? ""), hash) && verifyTotp(secret, String(f.get("code") ?? ""));
   await recordAttempt("admin", ok);

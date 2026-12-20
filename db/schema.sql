@@ -418,3 +418,12 @@ CREATE TABLE IF NOT EXISTS sim_market (
   trend        jsonb NOT NULL,     -- 12 monthly interest points 0..100
   facts        jsonb NOT NULL DEFAULT '{}'
 );
+
+-- ---------- Owner credentials (set once through /admin/setup) ----------
+CREATE TABLE IF NOT EXISTS owner_credentials (
+  id            int PRIMARY KEY DEFAULT 1 CHECK (id = 1),   -- exactly one owner
+  password_hash text NOT NULL,
+  totp_secret   text NOT NULL,                             -- AES-256-GCM encrypted with APP_SECRET
+  active        boolean NOT NULL DEFAULT false,            -- false until the first authenticator code is confirmed
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
